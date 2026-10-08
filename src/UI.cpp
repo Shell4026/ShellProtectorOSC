@@ -58,11 +58,6 @@ void UI::Render()
 	ImGui::InputInt("OSC port", &core.port, 0);
 	ImGui::Spacing();
 
-	ImGui::Text("Parameter-multiplexing");
-	DisplayTooltip("Only for avatars encrypted with ShellProtector 2.7 or earlier. Newer avatars are detected automatically.");
-	ImGui::SameLine();
-	ImGui::Checkbox("##bParameterMultiplexing", &core.bParameterMultiplexing);
-
 	ImGui::Text("Save Option");
 	ImGui::SameLine();
 	ImGui::Checkbox("##save", &core.bSave);
@@ -149,6 +144,11 @@ void UI::RenderAdvanced()
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(50);
 	ImGui::InputInt("##Refresh rate", &core.refreshRate, 0, 0);
+
+	ImGui::Text("Parameter-multiplexing");
+	DisplayTooltip("Only for avatars encrypted with ShellProtector 2.7 or earlier. Newer avatars are detected automatically.");
+	ImGui::SameLine();
+	ImGui::Checkbox("##bParameterMultiplexing", &core.bParameterMultiplexing);
 
 	ImGui::End();
 }
