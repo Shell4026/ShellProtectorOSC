@@ -1,6 +1,6 @@
 #pragma once
 
-// Registers the program under HKCU\...\CurrentVersion\Run so it starts on Windows login.
+// Starts the program on login: HKCU\...\CurrentVersion\Run on Windows, ~/.config/autostart on Linux.
 class AutoStart
 {
 public:

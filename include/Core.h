@@ -27,7 +27,9 @@ public:
 	bool IsShowAdvanced() const;
 	bool IsStarting() const;
 	bool IsFinish() const;
+	// The window is never hidden without a tray icon, which is the only way to show it again
 	bool IsHideWindow() const;
+	bool HasTray() const;
 	// Avatars whose salt was found in the VRChat OSC configs
 	int GetProtectedAvatarCount() const;
 

@@ -2,6 +2,8 @@
 #include "AutoStart.h"
 #include "Path.h"
 
+#include <fstream>
+
 #if _WIN32
 static constexpr const wchar_t* RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static constexpr const wchar_t* VALUE_NAME = L"ShellProtectorOSC";
@@ -44,13 +46,76 @@ bool AutoStart::SetEnabled(bool enable)
 	return result == ERROR_SUCCESS;
 }
 #else
+// XDG autostart: desktop environments launch the .desktop files in ~/.config/autostart on login
+static auto GetDesktopFilePath() -> std::filesystem::path
+{
+	auto configHome = Path::GetConfigHome();
+	if (configHome.empty())
+		return {};
+	return configHome / "autostart" / "ShellProtectorOSC.desktop";
+}
+
+// The Exec value of the desktop entry: the exe path as one quoted argument
+static auto GetExecValue() -> std::string
+{
+	std::string quoted = "\"";
+	for (char c : Path::GetExePath().string())
+	{
+		if (c == '"' || c == '`' || c == '$' || c == '\\')
+			quoted += '\\';
+		quoted += c;
+	}
+	quoted += '"';
+
+	// Exec is a string value, which escapes backslashes once more, and %% is a literal %
+	std::string exec;
+	for (char c : quoted)
+	{
+		if (c == '\\' || c == '%')
+			exec += c;
+		exec += c;
+	}
+	return exec;
+}
+
 bool AutoStart::IsEnabled()
 {
+	const auto path = GetDesktopFilePath();
+	if (path.empty())
+		return false;
+	std::ifstream f(path);
+	std::string line;
+	while (std::getline(f, line))
+	{
+		// Treat as disabled if the entry points to another (e.g. moved) exe
+		if (line.rfind("Exec=", 0) == 0)
+			return line.substr(5) == GetExecValue();
+	}
 	return false;
 }
 
 bool AutoStart::SetEnabled(bool enable)
 {
-	return false;
+	const auto path = GetDesktopFilePath();
+	if (path.empty())
+		return false;
+
+	std::error_code ec;
+	if (!enable)
+	{
+		std::filesystem::remove(path, ec);
+		return !ec;
+	}
+
+	std::filesystem::create_directories(path.parent_path(), ec);
+	std::ofstream f(path, std::ios::trunc);
+	f << "[Desktop Entry]\n"
+		<< "Type=Application\n"
+		<< "Name=Shell Protector OSC\n"
+		<< "Exec=" << GetExecValue() << "\n"
+		<< "Terminal=false\n"
+		<< "X-GNOME-Autostart-enabled=true\n";
+	f.close();
+	return !f.fail();
 }
 #endif

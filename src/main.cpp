@@ -41,7 +41,7 @@ int MAIN
 			ui.Render();
 		renderer->Render();
 
-		if (core.bHideWindow)
+		if (core.IsHideWindow())
 			renderer->HideWindow();
 		else
 			renderer->ShowWindow();

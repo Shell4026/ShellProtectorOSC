@@ -1,7 +1,7 @@
 #pragma once
 #include <string>
 
-// Persistent settings stored in save.sav next to the exe
+// Persistent settings stored in save.sav, next to the exe on Windows and in ~/.config/ShellProtectorOSC elsewhere
 class Settings
 {
 public:

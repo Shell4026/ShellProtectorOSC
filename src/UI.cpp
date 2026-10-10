@@ -6,6 +6,8 @@
 #include "imgui.h"
 #include "imgui-SFML.h"
 
+#include <cstdio>
+
 UI::UI(Core& core) :
 	core(core), osc(core.GetOSC())
 {
@@ -66,13 +68,17 @@ void UI::Render()
 	ImGui::SameLine();
 	ImGui::Checkbox("##bStartAndHide", &core.bStartAndHide);
 
+#if _WIN32
 	ImGui::Text("Run on Windows startup");
+#else
+	ImGui::Text("Run on login");
+#endif
 	ImGui::SameLine();
 	if (ImGui::Checkbox("##bAutoStart", &core.bAutoStart))
 	{
 		if (!AutoStart::SetEnabled(core.bAutoStart))
 		{
-			osc.AddLog("Failed to change the startup registry entry");
+			osc.AddLog("Failed to change the startup entry");
 			core.bAutoStart = !core.bAutoStart;
 		}
 	}
@@ -97,7 +103,7 @@ void UI::Render()
 			core.StopOSC();
 	}
 
-	if (ImGui::Button("Hide window"))
+	if (core.HasTray() && ImGui::Button("Hide window"))
 		core.bHideWindow = true;
 
 	ImGui::SetCursorPosY(Renderer::WINDOW_HEIGHT - 30);
@@ -137,7 +143,7 @@ void UI::RenderAdvanced()
 	ImGui::InputText("##OSC IP", core.ip, sizeof(core.ip), ImGuiInputTextFlags_CharsNoBlank);
 	ImGui::SameLine();
 	if (ImGui::Button("Reset"))
-		strcpy_s(core.ip, "127.0.0.1");
+		std::snprintf(core.ip, sizeof(core.ip), "%s", "127.0.0.1");
 
 	ImGui::Text("Refresh rate(ms)");
 	DisplayTooltip("The wait time before sending the next OSC data. If you can't decrypt when viewed by other users, try increasing this value.");

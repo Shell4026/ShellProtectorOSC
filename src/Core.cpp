@@ -6,9 +6,13 @@
 #include "AvatarConfigScanner.h"
 #include "Path.h"
 #include "AutoStart.h"
+#if __linux__
+#include "AppIndicatorLoader.h"
+#endif
 
 #include <iostream>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <thread>
 #include <memory>
@@ -19,12 +23,17 @@
 
 static auto LoadTrayIcon() -> Tray::Icon
 {
-	const auto iconPath = Path::GetExeDir() / "icon.ico";
 #if _WIN32
+	const auto iconPath = Path::GetExeDir() / "icon.ico";
 	// Load with the wide-char API so non-ASCII install paths work
 	return Tray::Icon(static_cast<HICON>(LoadImageW(nullptr, iconPath.c_str(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)));
 #else
-	return Tray::Icon(iconPath.string());
+	// AppIndicator takes an icon file path or an icon theme name, and can't read .ico
+	const auto pngPath = Path::GetExeDir() / "icon.png";
+	std::error_code ec;
+	if (std::filesystem::is_regular_file(pngPath, ec))
+		return Tray::Icon(pngPath.string());
+	return Tray::Icon("dialog-password");
 #endif
 }
 
@@ -38,16 +47,19 @@ Core::Core() :
 		osc.AddLog("Can't load save file");
 	else
 	{
-		strncpy_s(password, settings.password.c_str(), _TRUNCATE);
+		std::snprintf(password, sizeof(password), "%s", settings.password.c_str());
 		port = settings.port;
 		bParameterMultiplexing = settings.bParameterMultiplexing;
 		refreshRate = settings.refreshRate;
 		bStartAndHide = settings.bStartAndHide;
-		strncpy_s(ip, settings.ip.c_str(), _TRUNCATE);
+		std::snprintf(ip, sizeof(ip), "%s", settings.ip.c_str());
 		if (bStartAndHide)
 			bHideWindow = true;
 	}
 	std::cout << "Load save file\n";
+
+	if (!HasTray())
+		osc.AddLog("No tray icon: install libayatana-appindicator3 or libappindicator3. The window can't be hidden without it.");
 }
 
 Core::~Core()
@@ -135,7 +147,15 @@ bool Core::IsFinish() const
 }
 bool Core::IsHideWindow() const
 {
-	return bHideWindow;
+	return bHideWindow && HasTray();
+}
+bool Core::HasTray() const
+{
+#if __linux__
+	return AppIndicatorLoader::IsAvailable();
+#else
+	return true;
+#endif
 }
 int Core::GetProtectedAvatarCount() const
 {
