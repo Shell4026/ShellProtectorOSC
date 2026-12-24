@@ -61,3 +61,24 @@ target_link_libraries(ShellProtectorOSC PUBLIC tray)
 
 add_subdirectory(${CMAKE_SOURCE_DIR}/external/imgui)
 target_link_libraries(ShellProtectorOSC PUBLIC ImGUI)
+
+# Pin the single-header dependencies and reuse verified downloads for offline builds.
+set(QUERY_HEADERS "${CMAKE_BINARY_DIR}/oscquery")
+function(query_header name url checksum)
+  file(DOWNLOAD "${url}" "${QUERY_HEADERS}/${name}"
+       EXPECTED_HASH SHA256=${checksum} TLS_VERIFY ON TIMEOUT 60)
+endfunction()
+query_header(mdns.h https://raw.githubusercontent.com/mjansson/mdns/a569c4759bd47e0f2a7bfc4d4c19620445782806/mdns.h
+  e4ea21d627178f6b5501a608aceccd0cd6ac4e9f20922d42c0de140468479405)
+query_header(json.hpp https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp
+  aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63)
+# OSCQuery needs the bare ?HOST_INFO flag. Versions that append '=' break strict servers.
+query_header(httplib.h https://raw.githubusercontent.com/yhirose/cpp-httplib/v0.20.1/httplib.h
+  7d3f813d05dad23b9c66eb6d9c1ff3d66f6acfaf6e5900ce960f7990e78079ea)
+
+# Winsock2 has to precede windows.h in the application's PCH.
+set_source_files_properties(src/OscQuery.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+target_include_directories(ShellProtectorOSC PRIVATE "${QUERY_HEADERS}")
+if(WIN32)
+  target_link_libraries(ShellProtectorOSC PRIVATE ws2_32 iphlpapi)
+endif()

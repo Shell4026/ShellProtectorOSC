@@ -14,6 +14,9 @@ public:
 
 	void Init();
 	void StartOSC();
+	void StartGestureManagerTest();
+	bool IsTestingGestureManager() const { return gestureManagerTest; }
+	bool SendsToAll() const { return sendToAll || gestureManagerTest; }
 	void StopOSC();
 	void Shutdown();
 
@@ -44,9 +47,12 @@ public:
 	int port = 9000;
 	char ip[64] = "127.0.0.1";
 
+	std::string queryStatus = "Waiting for VRChat";
 	bool bShowLog = false;
 	bool bShowAdvanced = false;
 	bool bParameterMultiplexing = true;
+	bool sendToAll = false;
+	int queryPort = 0;
 	bool bSave = true;
 	bool bStartAndHide = false;
 	bool bHideWindow = false;
@@ -56,6 +62,7 @@ private:
 	std::atomic_bool bStart = false;
 	std::atomic_int protectedAvatarCount = 0;
 
+	bool gestureManagerTest = false;
 	std::mutex settingsMutex;
 
 	OSC osc;

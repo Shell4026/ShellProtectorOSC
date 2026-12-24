@@ -12,6 +12,8 @@ public:
 	int port = 9000;
 	int refreshRate = 150;
 	bool bParameterMultiplexing = true;
+	bool sendToAll = false;
+	int queryPort = 0;
 	bool bStartAndHide = false;
 	std::string ip = "127.0.0.1";
 };

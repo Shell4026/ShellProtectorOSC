@@ -1,5 +1,7 @@
 #include "PCH.h"
 #include "Core.h"
+#include "OscQuery.h"
+#include <algorithm>
 #include "Settings.h"
 #include "SHA256.h"
 #include "UserKey.h"
@@ -49,6 +51,8 @@ Core::Core() :
 	{
 		std::snprintf(password, sizeof(password), "%s", settings.password.c_str());
 		port = settings.port;
+		sendToAll = settings.sendToAll;
+		queryPort = settings.queryPort;
 		bParameterMultiplexing = settings.bParameterMultiplexing;
 		refreshRate = settings.refreshRate;
 		bStartAndHide = settings.bStartAndHide;
@@ -71,6 +75,8 @@ Core::~Core()
 		Settings settings;
 		settings.password = password;
 		settings.port = port;
+		settings.sendToAll = sendToAll;
+		settings.queryPort = queryPort;
 		settings.bParameterMultiplexing = bParameterMultiplexing;
 		settings.refreshRate = refreshRate;
 		settings.bStartAndHide = bStartAndHide;
@@ -101,8 +107,15 @@ void Core::StartOSC()
 {
 	bStart.store(true, std::memory_order_release);
 }
+void Core::StartGestureManagerTest()
+{
+	gestureManagerTest = true;
+	StartOSC();
+}
+
 void Core::StopOSC()
 {
+	gestureManagerTest = false;
 	bStart.store(false, std::memory_order_release);
 }
 
@@ -169,6 +182,7 @@ namespace
 	{
 		std::string lockAddr;
 		std::array<std::string, 4> switchAddrs;
+		int switchCount = 4;
 		std::string multiplexedKeyAddr;
 		std::vector<std::string> keyAddrs; // One per key byte
 		std::vector<uint8_t> keyBytes;
@@ -183,7 +197,7 @@ namespace
 	// - 1: this app multiplexes the key through encrypt_lock, encrypt_switch* and pkey.
 	// - 2 or 4: this app writes each byte to the saved parameter saved_key*, and the avatar syncs them itself
 	//   with parameters of other names.
-	// The names of the two never overlap and VRChat ignores parameters an avatar doesn't have, so both are sent.
+	// Only the compatibility mode sends both protocols.
 	auto MakeTarget(const std::string& prefix, const UserKey& key) -> Target
 	{
 		Target target;
@@ -238,6 +252,63 @@ namespace
 		return 1 << switchCount;
 	}
 
+	using KeyCache = std::map<std::string, UserKey>;
+
+	const UserKey& CachedKey(KeyCache& cache, const std::string& password, const std::string& salt)
+	{
+		auto it = cache.find(salt);
+		if (it == cache.end())
+			it = cache.emplace(salt, UserKey::Derive(password, Core::KEY_LENGTH, salt)).first;
+		return it->second;
+	}
+
+	std::string SelectCurrent(const std::string& prefix, const AvatarParameters& avatar, const std::string& password,
+	                          KeyCache& cache, std::vector<Target>& targets)
+	{
+		const auto& names = avatar.names;
+		const std::string saltPrefix = UserKey::SALT_PARAMETER_PREFIX;
+		std::string salt;
+		for (const auto& name : names)
+		{
+			if (name.find(saltPrefix) != 0 || !UserKey::IsValidSalt(name.substr(saltPrefix.size())))
+				continue;
+			if (!salt.empty())
+				return "Multiple salts, paused";
+			salt = name.substr(saltPrefix.size());
+		}
+
+		if (!salt.empty())
+		{
+			auto target = MakeTarget(prefix, CachedKey(cache, password, salt));
+			auto has = [&](const std::string& address) {
+				return names.count(address.substr(prefix.size())) != 0;
+			};
+			target.multiplexed = has(target.lockAddr) && has(target.multiplexedKeyAddr) &&
+				std::all_of(target.switchAddrs.begin(), target.switchAddrs.end(), has);
+			target.direct = std::all_of(target.keyAddrs.begin(), target.keyAddrs.end(), has);
+			if (target.multiplexed == target.direct)
+				return "Check password or config";
+			targets.push_back(std::move(target));
+			return targets.back().direct ? "Sync 2/4" : "Sync 1";
+		}
+
+		int switches = 0;
+		while (switches < 4 && names.count("encrypt_switch" + std::to_string(switches)))
+			++switches;
+		bool mux = switches >= 2 && names.count("encrypt_lock") && names.count("pkey");
+		int bytes = 0;
+		while (bytes < Core::KEY_LENGTH && names.count("pkey" + std::to_string(bytes)))
+			++bytes;
+		// A lone pkey0 on an unrelated avatar is not enough to identify a legacy key.
+		if (!mux && (bytes == 0 || bytes % 4 != 0))
+			return "No protected avatar";
+		auto target = MakeLegacyTarget(prefix, password, mux, LegacyCycleLength(switches));
+		target.switchCount = switches;
+		target.keyAddrs.resize(bytes);
+		targets.push_back(std::move(target));
+		return "Legacy avatar";
+	}
+
 	// Avatars map the key parameter p in [-1, 1] to the key byte (p + 1) * 127 (AnimatorManager.CreateKeyCurve on the Unity side).
 	// Remote players receive synced floats as multiples of 1/127, so b = p * 127 + 127 arrives exactly.
 	// UserKey never produces 255, which this can't encode.
@@ -262,94 +333,124 @@ void Core::StartOSCThread()
 		const std::string paramPrefix = "/avatar/parameters/";
 		AvatarConfigScanner scanner;
 		// Derived keys by salt. PBKDF2 is slow on purpose, so keep them until the password changes.
-		std::map<std::string, UserKey> userKeys;
+		KeyCache userKeys;
 		std::string derivedKey;
-		int loggedLegacyCycleLength = Core::KEY_LENGTH;
-
-		while (!bStop.load(std::memory_order_acquire))
+		OscQuery query;
+		using namespace std::chrono_literals;
+		while (!bStop.load())
 		{
-			if (bStart.load(std::memory_order_acquire))
+			if (!bStart.load())
 			{
-				// Snapshot the settings so the UI thread can edit them while sending
-				std::string key, oscAddr;
-				int rate, oscPort;
-				bool multiplexing;
-				{
-					std::lock_guard<std::mutex> lock(settingsMutex);
-					key = password; // Up to the null terminator
-					rate = refreshRate;
-					oscPort = port;
-					oscAddr = ip;
-					multiplexing = bParameterMultiplexing;
-				}
+				query.Reset();
+				std::this_thread::sleep_for(100ms);
+				continue;
+			}
 
-				if (key != derivedKey)
-				{
-					userKeys.clear();
-					derivedKey = key;
-				}
+			std::string key, host;
+			int rate, oscPort, httpPort;
+			bool multiplexing, all;
+			{
+				auto lock = LockSettings();
+				key = password;
+				rate = refreshRate;
+				oscPort = port;
+				host = ip;
+				multiplexing = bParameterMultiplexing;
+				all = SendsToAll();
+				httpPort = queryPort;
+			}
+			auto unchanged = [&] {
+				auto lock = LockSettings();
+				return bStart.load() && !bStop.load() && all == SendsToAll() && key == password &&
+				       oscPort == port && host == ip && rate == refreshRate &&
+				       (!all || multiplexing == bParameterMultiplexing) && httpPort == queryPort;
+			};
+			if (key != derivedKey)
+			{
+				userKeys.clear();
+				derivedKey = key;
+			}
 
-				const AvatarConfigScanner::Result scan = scanner.Scan();
-				std::vector<Target> targets;
+			AvatarParameters avatar;
+			std::vector<Target> targets;
+			if (all)
+			{
+				query.Reset();
+				const auto scan = scanner.Scan();
 				for (const auto& salt : scan.salts)
 				{
-					auto it = userKeys.find(salt);
-					if (it == userKeys.end())
-					{
-						const auto start = std::chrono::steady_clock::now();
-						it = userKeys.emplace(salt, UserKey::Derive(key, KEY_LENGTH, salt)).first;
-						const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-						osc.AddLog("Derived the key for avatar salt " + salt.substr(0, 8) + "... (" + std::to_string(ms) + "ms)");
-					}
-					targets.push_back(MakeTarget(paramPrefix, it->second));
+					if (!unchanged())
+						break;
+					targets.push_back(MakeTarget(paramPrefix, CachedKey(userKeys, key, salt)));
 				}
-				protectedAvatarCount.store(static_cast<int>(targets.size()), std::memory_order_release);
-				const int legacyCycleLength = LegacyCycleLength(scan.legacySwitchCount);
-				if (legacyCycleLength != loggedLegacyCycleLength)
-				{
-					osc.AddLog("Key length of avatars encrypted with ShellProtector 2.7.0 or earlier: " + std::to_string(legacyCycleLength));
-					loggedLegacyCycleLength = legacyCycleLength;
-				}
-				targets.push_back(MakeLegacyTarget(paramPrefix, key, multiplexing, legacyCycleLength));
-
-				osc.SetOSCAddress(oscAddr);
-				osc.SetOSCPort(oscPort);
-
-				for (int i = 0; i < KEY_LENGTH; ++i)
-				{
-					for (const auto& target : targets)
-					{
-						if (target.multiplexed)
-						{
-							osc.SendOSC(target.lockAddr, true);
-							// Switch bit b selects key byte i; a 16 byte key uses 4 switches
-							for (int bit = static_cast<int>(target.switchAddrs.size()) - 1; bit >= 0; --bit)
-								osc.SendOSC(target.switchAddrs[bit], ((i >> bit) & 1) == 1);
-						}
-					}
-					///////////////////Send password////////////////
-					for (const auto& target : targets)
-					{
-						auto encode = [&](uint8_t b) { return target.legacy ? EncodeLegacyKeyByte(b) : EncodeKeyByte(b); };
-						osc.AddLog(std::to_string(i) + ":" + std::to_string(target.keyBytes[i]));
-						if (target.multiplexed)
-							osc.SendOSC(target.multiplexedKeyAddr, encode(target.keyBytes[i % target.cycleLength]));
-						if (target.direct)
-							osc.SendOSC(target.keyAddrs[i], encode(target.keyBytes[i]));
-					}
-					std::this_thread::sleep_for(std::chrono::milliseconds(rate));
-					/////////////////////////////////////////////////
-					for (const auto& target : targets)
-					{
-						if (target.multiplexed)
-							osc.SendOSC(target.lockAddr, false);
-					}
-					std::this_thread::sleep_for(std::chrono::milliseconds(100));
-				}
-				std::this_thread::sleep_for(std::chrono::seconds(1));
+				protectedAvatarCount.store(static_cast<int>(targets.size()));
+				targets.push_back(MakeLegacyTarget(paramPrefix, key, multiplexing, LegacyCycleLength(scan.legacySwitchCount)));
 			}
 			else
-				std::this_thread::sleep_for(std::chrono::seconds(1));
+			{
+				avatar = query.Poll(host, oscPort, httpPort);
+				auto status = query.Connected() ? SelectCurrent(paramPrefix, avatar, key, userKeys, targets)
+				                                : "Waiting for VRChat";
+				auto lock = LockSettings();
+				queryStatus = status;
+			}
+
+			auto current = [&] {
+				if (!all)
+				{
+					const auto& live = query.Poll(host, oscPort, httpPort);
+					if (live.id != avatar.id || live.names != avatar.names)
+						return false;
+				}
+				return unchanged();
+			};
+			auto wait = [&](std::chrono::milliseconds duration) {
+				auto until = std::chrono::steady_clock::now() + duration;
+				do
+				{
+					std::this_thread::sleep_until((std::min)(until, std::chrono::steady_clock::now() + 100ms));
+					if (!current())
+						return false;
+				} while (std::chrono::steady_clock::now() < until);
+				return true;
+			};
+			if (targets.empty())
+			{
+				std::this_thread::sleep_for(200ms);
+				continue;
+			}
+
+			osc.SetOSCAddress(host);
+			osc.SetOSCPort(oscPort);
+			for (int i = 0; i < KEY_LENGTH && current(); ++i)
+			{
+				for (const auto& target : targets)
+				{
+					if (target.multiplexed)
+					{
+						osc.SendOSC(target.lockAddr, true);
+						for (int bit = target.switchCount - 1; bit >= 0; --bit)
+							osc.SendOSC(target.switchAddrs[bit], ((i >> bit) & 1) == 1);
+					}
+				}
+				for (const auto& target : targets)
+				{
+					auto encode = target.legacy ? EncodeLegacyKeyByte : EncodeKeyByte;
+					if (target.multiplexed)
+						osc.SendOSC(target.multiplexedKeyAddr, encode(target.keyBytes[i % target.cycleLength]));
+					if (target.direct && i < static_cast<int>(target.keyAddrs.size()))
+						osc.SendOSC(target.keyAddrs[i], encode(target.keyBytes[i]));
+				}
+				if (!wait(std::chrono::milliseconds(rate)))
+					break;
+				for (const auto& target : targets)
+					if (target.multiplexed)
+						osc.SendOSC(target.lockAddr, false);
+				if (!wait(100ms))
+					break;
+				if (i == KEY_LENGTH - 1)
+					wait(1s);
+			}
 		}
 	});
 	std::cout << "Thread Init\n";

@@ -47,6 +47,10 @@ bool Settings::Load()
 		bStartAndHide = std::stoi(str);
 	if (ReadLine(f, str) && !str.empty())
 		ip = str;
+	if (ReadLine(f, str))
+		sendToAll = str == "1";
+	if (ReadLine(f, str) && !str.empty() && str.size() <= 5 && str.find_first_not_of("0123456789") == std::string::npos)
+		queryPort = std::stoi(str);
 	return true;
 }
 
@@ -67,6 +71,8 @@ void Settings::Save() const
 	f << '\n' << refreshRate;
 	f << '\n' << bStartAndHide;
 	f << '\n' << ip;
+	f << '\n' << sendToAll;
+	f << '\n' << queryPort;
 	f.close();
 #if !_WIN32
 	// The file holds the password
